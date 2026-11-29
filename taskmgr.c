@@ -1,4 +1,4 @@
-// OB Taskmgr: a minimal task manager. One NtQuerySystemInformation call fetches all processes;
+// ObTaskmgr: a minimal task manager. One NtQuerySystemInformation call fetches all processes;
 // a virtual ListView paints only the visible rows.
 #define _UNICODE
 #include <windows.h>
@@ -12,11 +12,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#define VERSION  L"1.0.5" // keep in step with the release tag
+#define REPO_URL L"https://github.com/obroom/obtaskmgr"
+#define SITE_URL L"https://obroom.com"
+
 // ---- UI text: every user-visible string lives here ----
-#define TXT_TITLE         L"OB Taskmgr"
+#define TXT_TITLE         L"ObTaskmgr"
 #define TXT_SEARCH_HINT   L"Search name or PID"
 #define TXT_CLEAR         L"×"
 #define TXT_END_TASK      L"End task"
+#define TXT_RESTART_EXP   L"Restart Explorer"
+#define TXT_CONFIRM_RST   L"Restart Windows Explorer?\nThe taskbar disappears for a moment and open File Explorer windows will close."
 #define TXT_COL_NAME      L"Name"
 #define TXT_COL_PID       L"PID"
 #define TXT_COL_CPU       L"CPU"
@@ -26,7 +32,7 @@
 #define TXT_DISK_TEMP     L"Disk %d°C"
 #define TXT_CONFIRM_END   L"End %ls (PID %lu)?\nAny unsaved data will be lost."
 #define TXT_END_FAILED    L"Failed to end process (error %lu)%ls"
-#define TXT_ACCESS_DENIED L"\nAccess denied. Try running OB Taskmgr as administrator."
+#define TXT_ACCESS_DENIED L"\nAccess denied. Try running ObTaskmgr as administrator."
 #define TXT_OPEN_LOCATION L"Open file location"
 #define TXT_COPY_NAME     L"Copy name"
 #define TXT_PIN           L"Pin to top"
@@ -34,6 +40,9 @@
 #define TXT_RESTORE       L"Restore"
 #define TXT_EXIT          L"Exit"
 #define TXT_SHOW_BAR      L"Show on taskbar"
+#define TXT_ABOUT         L"About"
+#define TXT_ABOUT_HEAD    TXT_TITLE L" " VERSION
+#define TXT_ABOUT_BODY    L"A tiny, fast task manager for Windows.\n\n<a href=\"" REPO_URL L"\">" REPO_URL L"</a>\n<a href=\"" SITE_URL L"\">" SITE_URL L"</a>"
 #define TXT_BAR_CPU       L"CPU"  // taskbar readout labels
 #define TXT_BAR_MEM       L"MEM"
 #define TXT_BAR_CPU_TEMP  L"CPU"
@@ -54,7 +63,7 @@
 #define BAR_DISKT_WARN 55 // °C, hottest SSD
 #define BAR_DISKT_HIGH 70
 
-enum { ID_SEARCH = 1, ID_KILL, ID_LIST };
+enum { ID_SEARCH = 1, ID_KILL, ID_LIST, ID_RESTART };
 #define WM_TRAY (WM_APP + 1)
 
 typedef struct { // mingw headers lack STORAGE_TEMPERATURE_DATA_DESCRIPTOR; defined here per the Windows SDK
@@ -95,14 +104,14 @@ typedef struct {
 
 typedef struct { Proc *p; int n, cap; } Snap;
 
-static HWND hWnd, hList, hHeader, hSearch, hClear, hKill, hStatus;
+static HWND hWnd, hList, hHeader, hSearch, hClear, hKill, hRestart, hStatus;
 static HFONT boldFont;
 static int rightW; // width of the status bar's temperature part
 static Snap snaps[2]; static int si;  // snaps[si] is the current sample, the other is the previous one
 static Proc *shown; static int *view, nView, viewCap;
 static BYTE *buf; static ULONG bufSize;
 static ULONGLONG lastTotal;
-static int sortCol = 3, sortDesc = 1, dpi = 96, ctlH, btnW;
+static int sortCol = 3, sortDesc = 1, dpi = 96, ctlH, btnW, rstW;
 static WCHAR query[128];
 static NOTIFYICONDATAW nid;
 static UINT wmTaskbarCreated, wmShowMe;
@@ -394,6 +403,21 @@ static void KillSelected(void) {
     Refresh();
 }
 
+// End every explorer.exe in this session; Winlogon restarts the shell by itself (AutoRestartShell, on by default),
+// unelevated even when we run as admin. Exit code 1 means "the user quit Explorer" and is NOT restarted (that's why
+// taskkill /f leaves no taskbar), so use -1 like a crash. ponytail: no manual relaunch for AutoRestartShell=0.
+static void RestartExplorer(void) {
+    DWORD me, s;
+    if (MessageBoxW(hWnd, TXT_CONFIRM_RST, TXT_TITLE, MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
+    ProcessIdToSessionId(GetCurrentProcessId(), &me);
+    for (int i = 0; i < snaps[si].n; i++) {
+        DWORD pid = snaps[si].p[i].pid;
+        if (_wcsicmp(snaps[si].p[i].name, L"explorer.exe") || !ProcessIdToSessionId(pid, &s) || s != me) continue;
+        HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+        if (h) TerminateProcess(h, (UINT)-1), CloseHandle(h);
+    }
+}
+
 static void CopyText(const WCHAR *s) {
     int n = (lstrlenW(s) + 1) * 2;
     HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, n);
@@ -564,10 +588,30 @@ static void Restore(void) {
     if (hidden) Refresh(); // nothing was refreshed while hidden
 }
 
+static HRESULT CALLBACK AboutProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, LONG_PTR ref) {
+    if (msg == TDN_HYPERLINK_CLICKED) ShellExecuteW(h, NULL, (LPCWSTR)lp, NULL, NULL, SW_SHOWNORMAL);
+    return S_OK;
+}
+
+static void About(void) {
+    TASKDIALOGCONFIG tc = { sizeof tc };
+    tc.hwndParent = IsWindowVisible(hWnd) ? hWnd : NULL; // a hidden owner would hide the dialog's taskbar button
+    tc.hInstance = GetModuleHandleW(NULL);
+    tc.dwFlags = TDF_ENABLE_HYPERLINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    tc.pszWindowTitle = TXT_ABOUT;
+    tc.pszMainIcon = MAKEINTRESOURCEW(1);
+    tc.pszMainInstruction = TXT_ABOUT_HEAD;
+    tc.pszContent = TXT_ABOUT_BODY;
+    tc.pfCallback = AboutProc;
+    TaskDialogIndirect(&tc, NULL, NULL, NULL);
+}
+
 static void TrayMenu(void) {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, 1, TXT_RESTORE);
     AppendMenuW(m, MF_STRING | (barOn ? MF_CHECKED : 0), 3, TXT_SHOW_BAR);
+    AppendMenuW(m, MF_STRING, 4, TXT_ABOUT);
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, 2, TXT_EXIT);
     SetMenuDefaultItem(m, 1, FALSE);
     POINT pt;
@@ -581,7 +625,7 @@ static void TrayMenu(void) {
     else if (cmd == 3) {
         ShowBar(barOn ^= 1);
         SaveSetting(L"Taskbar", barOn ? L"1" : L"0");
-    }
+    } else if (cmd == 4) About();
 }
 
 // Taskbar readout: click opens the window, right-click shows the tray menu
@@ -648,10 +692,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SIZE sz;
         GetTextMetricsW(dc, &tm);
         GetTextExtentPoint32W(dc, TXT_END_TASK, lstrlenW(TXT_END_TASK), &sz);
+        btnW = sz.cx + S(24);
+        GetTextExtentPoint32W(dc, TXT_RESTART_EXP, lstrlenW(TXT_RESTART_EXP), &sz);
+        rstW = sz.cx + S(24);
         SelectObject(dc, of);
         ReleaseDC(h, dc);
         ctlH = tm.tmHeight + S(6);
-        btnW = sz.cx + S(24);
         hSearch = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | ES_AUTOHSCROLL,
                                   0, 0, 0, 0, h, (HMENU)ID_SEARCH, NULL, NULL);
         SendMessageW(hSearch, EM_SETCUEBANNER, TRUE, (LPARAM)TXT_SEARCH_HINT);
@@ -660,13 +706,15 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowSubclass(hSearch, SearchProc, 0, 0);
         hKill = CreateWindowW(L"BUTTON", TXT_END_TASK, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
                               0, 0, 0, 0, h, (HMENU)ID_KILL, NULL, NULL);
+        hRestart = CreateWindowW(L"BUTTON", TXT_RESTART_EXP, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                 0, 0, 0, 0, h, (HMENU)ID_RESTART, NULL, NULL);
         hList = CreateWindowW(WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
                               0, 0, 0, 0, h, (HMENU)ID_LIST, NULL, NULL);
         ListView_SetExtendedListViewStyle(hList, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
         SetWindowTheme(hList, L"Explorer", NULL);
         hStatus = CreateWindowW(STATUSCLASSNAMEW, L"", WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP, 0, 0, 0, 0, h, NULL, NULL, NULL);
-        HWND ctl[] = { hSearch, hClear, hKill, hList, hStatus };
-        for (int i = 0; i < 5; i++) SendMessageW(ctl[i], WM_SETFONT, (WPARAM)f, FALSE);
+        HWND ctl[] = { hSearch, hClear, hKill, hRestart, hList, hStatus };
+        for (int i = 0; i < 6; i++) SendMessageW(ctl[i], WM_SETFONT, (WPARAM)f, FALSE);
         hHeader = ListView_GetHeader(hList);
         SetWindowSubclass(hList, ListProc, 0, 0);
         LOGFONTW lf = nm.lfMessageFont;
@@ -721,7 +769,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         MoveWindow(hClear, rs.right - rs.bottom, 0, rs.bottom, rs.bottom, TRUE);
         SendMessageW(hSearch, EM_SETMARGINS, EC_RIGHTMARGIN, MAKELPARAM(0, rs.bottom));
         GetWindowRect(hStatus, &rs);
-        MoveWindow(hKill, W - m - btnW, m, btnW, ctlH, TRUE);
+        MoveWindow(hRestart, W - m - rstW, m, rstW, ctlH, TRUE);
+        MoveWindow(hKill, W - m * 2 - rstW - btnW, m, btnW, ctlH, TRUE);
         MoveWindow(hList, 0, top, W, H - top - (rs.bottom - rs.top), TRUE);
         return 0;
     }
@@ -741,6 +790,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             ShowWindow(hClear, query[0] ? SW_SHOW : SW_HIDE);
             ApplyView();
         } else if (LOWORD(wp) == ID_KILL) KillSelected();
+        else if (LOWORD(wp) == ID_RESTART) RestartExplorer();
         return 0;
     case WM_CONTEXTMENU: // the ListView forwards right-clicks here, header ones included (ListMenu skips those)
         if ((HWND)wp != hList) break; // title bar right-click still gets the system menu

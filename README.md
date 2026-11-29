@@ -4,7 +4,7 @@ A tiny, fast task manager for Windows. It's a single 84 KB exe with no dependenc
 
 Windows Task Manager is slow to open and uses a lot of resources while you look at it. ObTaskmgr shows the essentials (processes, PID, CPU and memory) at a fraction of the cost.
 
-![ObTaskmgr](docs/screenshot.png)
+![ObTaskmgr](screenshot.png)
 
 ## Resource usage
 

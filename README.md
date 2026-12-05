@@ -45,7 +45,7 @@ Test machine: Windows 11, Intel i9-12900HX (24 threads), 150% display scaling, ~
   | Red (critical) | ≥ 85% | ≥ 90% | ≥ 90 °C | ≥ 70 °C |
 
   Click it to open the window, or right-click for the tray menu. Turn it off with **Show on taskbar** in the tray menu.
-- Tray icon: minimizing hides the window to the tray. Click the icon to restore the window, or right-click for **Restore / Show on taskbar / About / Exit**. **About** shows the version and links to this page and [obroom.com](https://obroom.com).
+- Tray icon: minimizing or closing hides the window to the tray (quit with **Exit** in the tray menu). Click the icon to restore the window, or right-click for **Restore / Show on taskbar / About / Exit**. **About** shows the version and links to this page and [obroom.com](https://obroom.com).
 - Single instance: launching it again, in any way, brings the running window to the front
 - DPI-aware, and uses the system UI font
 

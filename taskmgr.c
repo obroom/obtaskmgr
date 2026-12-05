@@ -12,7 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define VERSION  L"1.0.5" // keep in step with the release tag
+#define VERSION  L"1.0.6" // keep in step with the release tag
 #define REPO_URL L"https://github.com/obroom/obtaskmgr"
 #define SITE_URL L"https://obroom.com"
 
@@ -774,6 +774,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         MoveWindow(hList, 0, top, W, H - top - (rs.bottom - rs.top), TRUE);
         return 0;
     }
+    case WM_CLOSE: // close = minimize to tray; Exit in the tray menu quits
+        ShowWindow(h, SW_MINIMIZE);
+        return 0;
     case WM_TRAY:
         if (lp == WM_LBUTTONUP) Restore();
         else if (lp == WM_RBUTTONUP) TrayMenu();

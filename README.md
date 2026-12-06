@@ -1,6 +1,6 @@
 # ObTaskmgr
 
-A tiny, fast task manager for Windows. It's a single 84 KB exe with no dependencies, and it opens instantly.
+A tiny, fast task manager for Windows. It's a single 86 KB exe with no dependencies, and it opens instantly.
 
 Windows Task Manager is slow to open and uses a lot of resources while you look at it. ObTaskmgr shows the essentials (processes, PID, CPU and memory) at a fraction of the cost.
 
@@ -22,9 +22,9 @@ Test machine: Windows 11, Intel i9-12900HX (24 threads), 150% display scaling, ~
 
 ## Features
 
-- Process list with name, PID, CPU and memory, refreshed every second
+- Process list with name, PID, CPU, memory and listening ports (TCP listeners and bound UDP ports, IPv4 and IPv6), refreshed every second
 - CPU is shown as a percentage of the whole machine. Memory is the private working set, the same metric as Task Manager's "Memory" column.
-- Search by process name (substring match, case-insensitive) or exact PID. <kbd>Ctrl</kbd>+<kbd>F</kbd> jumps to the search box, and the **×** inside it clears the search.
+- Search by process name (substring match, case-insensitive), exact PID or exact port. Typing `3000` shows the process holding port 3000, ready to end. <kbd>Ctrl</kbd>+<kbd>F</kbd> jumps to the search box, and the **×** inside it clears the search.
 - Click a column header to sort, and click again to reverse the order
 - End a process with the **End task** button or the <kbd>Del</kbd> key, after a confirmation prompt
 - **Restart Explorer** button: after a confirmation prompt, ends `explorer.exe` and Windows starts a fresh one right away, which fixes a frozen taskbar or Start menu. Open File Explorer windows are closed.
@@ -45,7 +45,7 @@ Test machine: Windows 11, Intel i9-12900HX (24 threads), 150% display scaling, ~
   | Red (critical) | ≥ 85% | ≥ 90% | ≥ 90 °C | ≥ 70 °C |
 
   Click it to open the window, or right-click for the tray menu. Turn it off with **Show on taskbar** in the tray menu.
-- Tray icon: minimizing or closing hides the window to the tray (quit with **Exit** in the tray menu). Click the icon to restore the window, or right-click for **Restore / Show on taskbar / About / Exit**. **About** shows the version and links to this page and [obroom.com](https://obroom.com).
+- Tray icon: minimizing or closing hides the window to the tray (quit with **Exit** in the tray menu). Click the icon to restore the window, or right-click for **Restore / Show on taskbar / About / Exit**. **About** shows the version and links to this page, [github.com/obroom](https://github.com/obroom) and [obroom.com](https://obroom.com).
 - Single instance: launching it again, in any way, brings the running window to the front
 - DPI-aware, and uses the system UI font
 

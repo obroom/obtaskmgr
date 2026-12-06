@@ -1,6 +1,7 @@
 // ObTaskmgr: a minimal task manager. One NtQuerySystemInformation call fetches all processes;
 // a virtual ListView paints only the visible rows.
 #define _UNICODE
+#include <winsock2.h> // before windows.h, which would pull in the old winsock.h (no AF_INET6)
 #include <windows.h>
 #include <winternl.h>
 #include <commctrl.h>
@@ -9,16 +10,19 @@
 #include <shellapi.h>
 #include <winioctl.h>
 #include <pdh.h>
+#include <iphlpapi.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-#define VERSION  L"1.0.6" // keep in step with the release tag
+#define VERSION  L"1.0.7" // keep in step with the release tag
 #define REPO_URL L"https://github.com/obroom/obtaskmgr"
+#define ORG_URL  L"https://github.com/obroom"
 #define SITE_URL L"https://obroom.com"
 
 // ---- UI text: every user-visible string lives here ----
 #define TXT_TITLE         L"ObTaskmgr"
-#define TXT_SEARCH_HINT   L"Search name or PID"
+#define TXT_SEARCH_HINT   L"Search name, PID or port"
 #define TXT_CLEAR         L"×"
 #define TXT_END_TASK      L"End task"
 #define TXT_RESTART_EXP   L"Restart Explorer"
@@ -27,6 +31,7 @@
 #define TXT_COL_PID       L"PID"
 #define TXT_COL_CPU       L"CPU"
 #define TXT_COL_MEM       L"Memory"
+#define TXT_COL_PORTS     L"Ports"
 #define TXT_STATUS        L"Processes %d    CPU %.0f%%    Memory %lu%%  (%.1f / %.1f GB)"
 #define TXT_CPU_TEMP      L"CPU %d°C"
 #define TXT_DISK_TEMP     L"Disk %d°C"
@@ -42,7 +47,7 @@
 #define TXT_SHOW_BAR      L"Show on taskbar"
 #define TXT_ABOUT         L"About"
 #define TXT_ABOUT_HEAD    TXT_TITLE L" " VERSION
-#define TXT_ABOUT_BODY    L"A tiny, fast task manager for Windows.\n\n<a href=\"" REPO_URL L"\">" REPO_URL L"</a>\n<a href=\"" SITE_URL L"\">" SITE_URL L"</a>"
+#define TXT_ABOUT_BODY    L"A tiny, fast task manager for Windows.\n\n<a href=\"" REPO_URL L"\">" REPO_URL L"</a>\n<a href=\"" ORG_URL L"\">" ORG_URL L"</a>\n<a href=\"" SITE_URL L"\">" SITE_URL L"</a>"
 #define TXT_BAR_CPU       L"CPU"  // taskbar readout labels
 #define TXT_BAR_MEM       L"MEM"
 #define TXT_BAR_CPU_TEMP  L"CPU"
@@ -100,6 +105,7 @@ typedef struct {
     double cpu;            // %
     ULONGLONG mem;         // private working set, same metric as Task Manager's "Memory" column
     BOOL pinned;           // name is in pins[]: kept at the top of the list whatever the sort
+    WORD ports[32]; int nPorts; // listening TCP + bound UDP ports, sorted, no duplicates (ponytail: 32 max per process)
 } Proc;
 
 typedef struct { Proc *p; int n, cap; } Snap;
@@ -139,7 +145,12 @@ static int Match(const Proc *p) {
     WCHAR s[12];
     if (!query[0]) return 1;
     _snwprintf(s, 12, L"%lu", p->pid);
-    return StrStrIW(p->name, query) || !wcscmp(s, query);
+    if (StrStrIW(p->name, query) || !wcscmp(s, query)) return 1;
+    for (int i = 0; i < p->nPorts; i++) {
+        _snwprintf(s, 12, L"%u", p->ports[i]);
+        if (!wcscmp(s, query)) return 1;
+    }
+    return 0;
 }
 
 // Pins are by name (PIDs change on every run), saved as "Pinned=a.exe|b.exe" ('|' can't appear in a file name)
@@ -197,7 +208,8 @@ static int Cmp(const void *a, const void *b) {
     int r = sortCol == 0 ? _wcsicmp(x->name, y->name)
           : sortCol == 1 ? CMP(x->pid, y->pid)
           : sortCol == 2 ? CMP(x->cpu, y->cpu)
-          :                CMP(x->mem, y->mem);
+          : sortCol == 3 ? CMP(x->mem, y->mem)
+          :                CMP(x->nPorts ? x->ports[0] : 0x10000, y->nPorts ? y->ports[0] : 0x10000);
     if (!r) r = CMP(x->pid, y->pid);
     if (x->pinned != y->pinned) return y->pinned - x->pinned;
     return sortDesc ? -r : r;
@@ -208,7 +220,10 @@ static void CellText(const Proc *p, int col, WCHAR *s, int n) {
     case 0: lstrcpynW(s, p->name, n); break;
     case 1: _snwprintf(s, n, L"%lu", p->pid); break;
     case 2: _snwprintf(s, n, L"%.1f%%", p->cpu); break;
-    default: _snwprintf(s, n, L"%.1f MB", p->mem / 1048576.0); break;
+    case 3: _snwprintf(s, n, L"%.1f MB", p->mem / 1048576.0); break;
+    default:
+        s[0] = 0;
+        for (int i = 0, k = 0; i < p->nPorts && k < n - 8; i++) k += _snwprintf(s + k, n - k, i ? L", %u" : L"%u", p->ports[i]);
     }
 }
 
@@ -218,11 +233,11 @@ static int Level(const Proc *p) { // 0 normal, 1 warning (yellow), 2 critical (r
 }
 
 static int RowSame(const Proc *a, const Proc *b) {
-    WCHAR x[128], y[128];
+    WCHAR x[256], y[256];
     if (Level(a) != Level(b)) return 0; // repaint when a threshold is crossed even if the text is unchanged
-    for (int col = 0; col < 4; col++) {
-        CellText(a, col, x, 128);
-        CellText(b, col, y, 128);
+    for (int col = 0; col < 5; col++) {
+        CellText(a, col, x, 256);
+        CellText(b, col, y, 256);
         if (wcscmp(x, y)) return 0;
     }
     return 1;
@@ -310,6 +325,42 @@ static void Sample(void) {
     if (tick++ % 10 == 0) ReadDiskTemps(); // disk temps change slowly: read every 10 s (each read is a ~10 ms device round trip)
 }
 
+// Ports: the TCP listener and UDP tables (IPv4 + IPv6) carry the owning PID. The four row types differ only
+// in size and field offsets; each table is a DWORD row count followed by the rows.
+static void ReadPorts(Snap *c) {
+    static const struct { int size, port, pid; } L[4] = {
+        { sizeof(MIB_TCPROW_OWNER_PID), offsetof(MIB_TCPROW_OWNER_PID, dwLocalPort), offsetof(MIB_TCPROW_OWNER_PID, dwOwningPid) },
+        { sizeof(MIB_TCP6ROW_OWNER_PID), offsetof(MIB_TCP6ROW_OWNER_PID, dwLocalPort), offsetof(MIB_TCP6ROW_OWNER_PID, dwOwningPid) },
+        { sizeof(MIB_UDPROW_OWNER_PID), offsetof(MIB_UDPROW_OWNER_PID, dwLocalPort), offsetof(MIB_UDPROW_OWNER_PID, dwOwningPid) },
+        { sizeof(MIB_UDP6ROW_OWNER_PID), offsetof(MIB_UDP6ROW_OWNER_PID, dwLocalPort), offsetof(MIB_UDP6ROW_OWNER_PID, dwOwningPid) },
+    };
+    static BYTE *t;
+    static DWORD cap;
+    for (int k = 0; k < 4; k++) {
+        ULONG af = k & 1 ? AF_INET6 : AF_INET;
+        DWORD size = cap, r;
+        while ((r = k < 2 ? GetExtendedTcpTable(t, &size, FALSE, af, TCP_TABLE_OWNER_PID_LISTENER, 0)
+                          : GetExtendedUdpTable(t, &size, FALSE, af, UDP_TABLE_OWNER_PID, 0)) == ERROR_INSUFFICIENT_BUFFER)
+            t = realloc(t, cap = size + 4096); // the table can grow between calls
+        if (r) continue;
+        for (DWORD row = 0, n = *(DWORD *)t; row < n; row++) {
+            BYTE *e = t + 4 + row * L[k].size;
+            DWORD pid = *(DWORD *)(e + L[k].pid), raw = *(DWORD *)(e + L[k].port);
+            WORD port = (WORD)((raw & 0xFF) << 8 | (raw >> 8 & 0xFF)); // network byte order in the low 16 bits
+            for (int j = 0; j < c->n; j++) {
+                Proc *p = &c->p[j];
+                if (p->pid != pid) continue;
+                int i = 0;
+                while (i < p->nPorts && p->ports[i] < port) i++;
+                if ((i < p->nPorts && p->ports[i] == port) || p->nPorts == 32) break; // e.g. same port on IPv4 and IPv6
+                memmove(&p->ports[i + 1], &p->ports[i], (p->nPorts++ - i) * sizeof(WORD));
+                p->ports[i] = port;
+                break;
+            }
+        }
+    }
+}
+
 static void Refresh(void) {
     ULONG need = 0;
     NTSTATUS st;
@@ -339,6 +390,7 @@ static void Refresh(void) {
             p->mem = e->WorkingSetPrivateSize.QuadPart;
             p->cpu = 0;
             p->pinned = Pinned(p->name);
+            p->nPorts = 0;
             // O(n²) match against the previous sample: <1 ms for a few hundred processes; use a hash for tens of thousands
             for (int i = 0; dt > 0 && i < o->n; i++)
                 if (o->p[i].pid == pid && o->p[i].create == p->create) {
@@ -348,6 +400,7 @@ static void Refresh(void) {
         }
         if (!e->NextEntryOffset) break;
     }
+    ReadPorts(c);
 
     WCHAR s[128], t[256];
     _snwprintf(s, 128, TXT_STATUS, c->n, sysCpu, ms.dwMemoryLoad,
@@ -377,7 +430,7 @@ static void Refresh(void) {
 
 static void SetSortArrows(void) {
     HWND h = ListView_GetHeader(hList);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         HDITEMW it = { HDI_FORMAT };
         Header_GetItem(h, i, &it);
         it.fmt &= ~(HDF_SORTUP | HDF_SORTDOWN);
@@ -725,10 +778,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         barBold = CreateFontIndirectW(&lf);
         lf.lfWeight = FW_NORMAL;
         barFont = CreateFontIndirectW(&lf);
-        static const WCHAR *cols[] = { TXT_COL_NAME, TXT_COL_PID, TXT_COL_CPU, TXT_COL_MEM };
-        static const int w[] = { 280, 80, 80, 110 };
-        for (int i = 0; i < 4; i++) {
-            LVCOLUMNW col = { LVCF_TEXT | LVCF_WIDTH | LVCF_FMT, i ? LVCFMT_RIGHT : LVCFMT_LEFT, S(w[i]), (LPWSTR)cols[i] };
+        static const WCHAR *cols[] = { TXT_COL_NAME, TXT_COL_PID, TXT_COL_CPU, TXT_COL_MEM, TXT_COL_PORTS };
+        static const int w[] = { 210, 80, 80, 110, 120 };
+        for (int i = 0; i < 5; i++) {
+            LVCOLUMNW col = { LVCF_TEXT | LVCF_WIDTH | LVCF_FMT, i && i < 4 ? LVCFMT_RIGHT : LVCFMT_LEFT, S(w[i]), (LPWSTR)cols[i] };
             ListView_InsertColumn(hList, i, &col);
         }
         SetSortArrows();
@@ -821,7 +874,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             CellText(&shown[view[it->iItem]], it->iSubItem, it->pszText, it->cchTextMax);
         } else if (n->code == LVN_COLUMNCLICK) {
             int col = ((NMLISTVIEW *)lp)->iSubItem;
-            sortDesc = col == sortCol ? !sortDesc : col >= 2; // numeric columns default to descending
+            sortDesc = col == sortCol ? !sortDesc : col == 2 || col == 3; // CPU and memory default to descending
             sortCol = col;
             SetSortArrows();
             ApplyView();
